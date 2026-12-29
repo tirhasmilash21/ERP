@@ -21,10 +21,13 @@ ARG QINE_HUB_BRANCH=main
 USER frappe
 WORKDIR /home/frappe/frappe-bench
 
-RUN bench get-app --resolve-deps --branch version-16 https://github.com/frappe/hrms.git \
- && bench get-app --resolve-deps --branch version-3  https://github.com/frappe/insights.git \
- && bench get-app --resolve-deps --branch develop   https://github.com/frappe/payments.git \
- && bench get-app --resolve-deps --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
+# frappe + erpnext already ship in the base image, so --resolve-deps is NOT
+# used: it would re-fetch erpnext as a new app and collide with the one
+# baked into the image ("Incompatible version of erpnext is already installed").
+RUN bench get-app --branch version-16 https://github.com/frappe/hrms.git \
+ && bench get-app --branch version-3  https://github.com/frappe/insights.git \
+ && bench get-app --branch develop    https://github.com/frappe/payments.git \
+ && bench get-app --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
 
 # Entrypoint + process configs. supervisord runs nginx, gunicorn (web),
 # socketio (realtime), both queue workers and the scheduler in this one
