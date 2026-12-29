@@ -139,6 +139,18 @@ fi
 
 bench set-config -g default_site "$SITE_NAME"
 
+# Assets: if the image build could not produce them (Railway builder is
+# memory/time constrained), build them now, once, and mark it done.
+if [ ! -d "$SITES/assets" ] || [ ! -f "$SITES/assets/.docker-build-ok" ]; then
+  log "building frontend assets (one-time)"
+  if bench build --production; then
+    touch "$SITES/assets/.docker-build-ok"
+  else
+    log "WARN: bench build failed on boot; UI assets may be incomplete."
+    log "      retry later in the service shell: bench build --production"
+  fi
+fi
+
 if [ "$MIGRATE_ON_BOOT" = "1" ]; then
   log "running bench migrate"
   bench --site "$SITE_NAME" migrate

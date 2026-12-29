@@ -24,10 +24,16 @@ WORKDIR /home/frappe/frappe-bench
 # frappe + erpnext already ship in the base image, so --resolve-deps is NOT
 # used: it would re-fetch erpnext as a new app and collide with the one
 # baked into the image ("Incompatible version of erpnext is already installed").
-RUN bench get-app --branch version-16 https://github.com/frappe/hrms.git \
- && bench get-app --branch version-3  https://github.com/frappe/insights.git \
- && bench get-app --branch develop    https://github.com/frappe/payments.git \
- && bench get-app --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
+# --skip-assets keeps `bench build` out of the get-app steps: the asset build
+# is flaky inside Railway's builder and gets its own retry-on-boot path below.
+RUN bench get-app --skip-assets --branch version-16 https://github.com/frappe/hrms.git \
+ && bench get-app --skip-assets --branch version-3  https://github.com/frappe/insights.git \
+ && bench get-app --skip-assets --branch develop    https://github.com/frappe/payments.git \
+ && bench get-app --skip-assets --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
+
+# Build assets once here; failure is tolerated because the entrypoint retries
+# on first boot when sites/assets is missing (see entrypoint.sh).
+RUN bench build --production || echo "WARN: bench build failed at image build; entrypoint will retry on boot"
 
 # Entrypoint + process configs. supervisord runs nginx, gunicorn (web),
 # socketio (realtime), both queue workers and the scheduler in this one
