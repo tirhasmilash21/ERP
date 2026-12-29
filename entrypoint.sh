@@ -23,7 +23,7 @@ SITES=$BENCH/sites
 cd "$BENCH"
 
 SITE_NAME="${SITE_NAME:-inventory.local}"
-APPS="${APPS:-erpnext hrms insights payments qine_hub}"
+APPS="${APPS:-erpnext hrms insights payments}"
 
 DB_HOST="${DB_HOST:-mariadb.railway.internal}"
 DB_PORT="${DB_PORT:-3306}"

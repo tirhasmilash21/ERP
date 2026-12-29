@@ -15,11 +15,13 @@
 ARG ERPNEXT_VERSION=v16.51.1
 FROM frappe/erpnext:${ERPNEXT_VERSION}
 
-ARG QINE_HUB_REPO=https://github.com/CHANGE-ME/qine_hub.git
-ARG QINE_HUB_BRANCH=main
-
 USER frappe
 WORKDIR /home/frappe/frappe-bench
+
+# qine_hub intentionally excluded for now (its repo is not published yet).
+# Fresh-site deploys work as-is. Migrating the existing site backup is NOT
+# possible until qine_hub returns: its data records qine_hub as an installed
+# app, and bench restore/migrate needs the app code present to succeed.
 
 # frappe + erpnext already ship in the base image, so --resolve-deps is NOT
 # used: it would re-fetch erpnext as a new app and collide with the one
@@ -32,8 +34,7 @@ WORKDIR /home/frappe/frappe-bench
 # base image ships 16.52 -- the pinned tag's requirement matches.
 RUN bench get-app --skip-assets --branch v16.51.0 https://github.com/frappe/hrms.git \
  && bench get-app --skip-assets --branch v3.15.0  https://github.com/frappe/insights.git \
- && bench get-app --skip-assets --branch develop  https://github.com/frappe/payments.git \
- && bench get-app --skip-assets --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
+ && bench get-app --skip-assets --branch develop  https://github.com/frappe/payments.git
 
 # Build assets once here; failure is tolerated because the entrypoint retries
 # on first boot when sites/assets is missing (see entrypoint.sh).

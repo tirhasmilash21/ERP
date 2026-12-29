@@ -11,7 +11,7 @@ database reports (`tabInstalled Application`, backup dated 2026-12-27):
 | hrms     | 16.51.0 | branch `version-16`               |
 | insights | 3.15.0  | branch `version-3` (Insights v3)  |
 | payments | 0.0.1   | branch `develop`                  |
-| qine_hub | 0.0.1   | branch `main`, your git repo      |
+| qine_hub | —       | EXCLUDED for now (repo unpublished) |
 
 ## Why the services are shaped this way
 
@@ -47,11 +47,13 @@ railway-deploy/
 
 ## Prerequisites
 
-1. **`qine_hub` must live in a git repo Railway's build can clone.** Push the
-   app (whole folder, including any doctype JSON it ships) to a repo such as
-   `https://github.com/<you>/qine_hub.git` on branch `main`, then pass the URL
-   as a build variable (see below). If the repo is private, use Railway's
-   git-token build credential.
+1. ~~`qine_hub` in a git repo~~ — **excluded from this deployment for now**.
+   The image builds and fresh-site deploys work without it. Restoring the
+   existing site's backup does **not** work until qine_hub returns, because
+   the site's database lists qine_hub among its installed apps and bench
+   needs that app's code present to restore/migrate. When its repo is ready,
+   re-add the `bench get-app` line (see the comment block in `Dockerfile`),
+   append `qine_hub` to `APPS`, and only then set the `BACKUP_*` variables.
 2. A Railway account/project and the Railway CLI or dashboard access.
 3. For migrating the existing site: the three backup artifacts (see
    `scripts/local-backup.ps1`) hosted at private/expiring URLs.
@@ -99,11 +101,8 @@ in step 5 and nowhere else from the site folder.
    - **mariadb** → root `railway-deploy/mariadb`
    - **redis-cache** → root `railway-deploy/redis-cache`
    - **redis-queue** → root `railway-deploy/redis-queue`
-3. Build variables for the app image (set in the app service's build
-   settings or via CLI):
+3. Build variables for the app image:
    - `ERPNEXT_VERSION=v16.51.1`
-   - `QINE_HUB_REPO=https://github.com/<you>/qine_hub.git`
-   - `QINE_HUB_BRANCH=main`
 4. Attach volumes:
    - app service → mount path `/home/frappe/frappe-bench/sites`
    - mariadb service → mount path `/var/lib/mysql`
