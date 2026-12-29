@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# First-boot bootstrap for the inventory.local Frappe/ERPNext site on Railway.
+#
+# Two modes, chosen by which variables are present:
+#
+# 1. Fresh site: no BACKUP_* variables set
+#    -> creates <SITE_NAME>, installs every app in APPS, sets admin password.
+#
+# 2. Migration: BACKUP_DB_URL (+ optional BACKUP_PUBLIC_FILES_URL /
+#    BACKUP_PRIVATE_FILES_URL) set to reachable URLs of the files produced by
+#    `bench --site inventory.local backup --with-files` on your machine.
+#    -> creates a placeholder site, then force-restores your dump and file
+#    archives over it, and re-applies ENCRYPTION_KEY so encrypted fields
+#    (stored passwords, email credentials) keep decrypting.
+#
+# On every boot it rewrites common_site_config.json to point at Railway's
+# MariaDB/Redis, runs `bench migrate`, then hands off to supervisord.
+
+set -euo pipefail
+
+BENCH=/home/frappe/frappe-bench
+SITES=$BENCH/sites
+cd "$BENCH"
+
+SITE_NAME="${SITE_NAME:-inventory.local}"
+APPS="${APPS:-erpnext hrms insights payments qine_hub}"
+
+DB_HOST="${DB_HOST:-mariadb.railway.internal}"
+DB_PORT="${DB_PORT:-3306}"
+DB_ROOT_USER="${DB_ROOT_USER:-root}"
+DB_ROOT_PASSWORD="${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD is required}"
+
+REDIS_CACHE_URL="${REDIS_CACHE_URL:-redis://redis-cache.railway.internal:6379}"
+REDIS_QUEUE_URL="${REDIS_QUEUE_URL:-redis://redis-queue.railway.internal:6379}"
+
+HTTP_PORT="${PORT:-8080}"
+MIGRATE_ON_BOOT="${MIGRATE_ON_BOOT:-1}"
+RESET_ADMIN_PASSWORD="${RESET_ADMIN_PASSWORD:-0}"
+
+log() { echo "[entrypoint] $*"; }
+
+wait_for() { # host port label
+  python3 - "$1" "$2" "$3" <<'PY'
+import socket, sys, time
+host, port, label = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+deadline = time.time() + 300
+while time.time() < deadline:
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            print(f"[entrypoint] {label} is up")
+            sys.exit(0)
+    except OSError:
+        time.sleep(3)
+print(f"[entrypoint] timed out waiting for {label} at {host}:{port}")
+sys.exit(1)
+PY
+}
+
+write_common_config() {
+  python3 - "$SITES/common_site_config.json" "$DB_HOST" "$DB_PORT" \
+      "$REDIS_CACHE_URL" "$REDIS_QUEUE_URL" "$SITE_NAME" <<'PY'
+import json, os, sys
+path, db_host, db_port, cache, queue, site = sys.argv[1:7]
+cfg = {}
+if os.path.exists(path):
+    with open(path) as f:
+        try:
+            cfg = json.load(f)
+        except json.JSONDecodeError:
+            cfg = {}
+cfg.update({
+    "db_host": db_host,
+    "db_port": int(db_port),
+    "redis_cache": cache,
+    "redis_queue": queue,
+    "redis_socketio": queue,
+    "socketio_port": 9000,
+    "default_site": site,
+})
+with open(path, "w") as f:
+    json.dump(cfg, f, indent=1)
+PY
+}
+
+# ---------------------------------------------------------------- infrastructure
+wait_for "$DB_HOST" "$DB_PORT" "MariaDB"
+wait_for "$(echo "$REDIS_CACHE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
+          "$(echo "$REDIS_CACHE_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*)/?.*#\1#')" "redis-cache" \
+  || true
+wait_for "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
+          "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*)/?.*#\1#')" "redis-queue" \
+  || true
+
+mkdir -p "$SITES/$SITE_NAME/private/files" "$SITES/$SITE_NAME/public/files"
+write_common_config
+
+# --------------------------------------------------------------------- the site
+if [ ! -f "$SITES/$SITE_NAME/site_config.json" ]; then
+  INSTALL_ARGS=""
+  for app in $APPS; do
+    INSTALL_ARGS="$INSTALL_ARGS --install-app $app"
+  done
+
+  if [ -n "${BACKUP_DB_URL:-}" ]; then
+    log "migration mode: creating placeholder site, then restoring backup"
+    bench new-site "$SITE_NAME" \
+      --db-root-password "$DB_ROOT_PASSWORD" \
+      --admin-password "${ADMIN_PASSWORD:-admin}" \
+      --no-mariadb-socket
+
+    TMP=/tmp/site-backup
+    mkdir -p "$TMP"
+    curl -fsSL -o "$TMP/db.sql.gz" "$BACKUP_DB_URL"
+    [ -n "${BACKUP_PUBLIC_FILES_URL:-}" ] \
+      && curl -fsSL -o "$TMP/files-public.tar" "$BACKUP_PUBLIC_FILES_URL"
+    [ -n "${BACKUP_PRIVATE_FILES_URL:-}" ] \
+      && curl -fsSL -o "$TMP/files-private.tar" "$BACKUP_PRIVATE_FILES_URL"
+
+    RESTORE_ARGS="--force"
+    [ -f "$TMP/files-public.tar" ] && RESTORE_ARGS="$RESTORE_ARGS --with-public-files $TMP/files-public.tar"
+    [ -f "$TMP/files-private.tar" ] && RESTORE_ARGS="$RESTORE_ARGS --with-private-files $TMP/files-private.tar"
+
+    bench --site "$SITE_NAME" restore "$TMP/db.sql.gz" $RESTORE_ARGS
+  else
+    log "fresh mode: creating site $SITE_NAME and installing apps"
+    bench new-site "$SITE_NAME" \
+      --db-root-password "$DB_ROOT_PASSWORD" \
+      --admin-password "${ADMIN_PASSWORD:-admin}" \
+      --no-mariadb-socket $INSTALL_ARGS
+  fi
+
+  if [ -n "${ENCRYPTION_KEY:-}" ]; then
+    bench --site "$SITE_NAME" set-config encryption_key "$ENCRYPTION_KEY"
+  fi
+elif [ -n "${ENCRYPTION_KEY:-}" ]; then
+  # Survive volume loss/reprovisions where the site already exists.
+  bench --site "$SITE_NAME" set-config encryption_key "$ENCRYPTION_KEY" || true
+fi
+
+bench set-config -g default_site "$SITE_NAME"
+
+if [ "$MIGRATE_ON_BOOT" = "1" ]; then
+  log "running bench migrate"
+  bench --site "$SITE_NAME" migrate
+fi
+
+if [ "$RESET_ADMIN_PASSWORD" = "1" ]; then
+  bench --site "$SITE_NAME" set-admin-password "${ADMIN_PASSWORD:-admin}"
+fi
+
+# --------------------------------------------------------------------- nginx
+NGINX_CONF=$BENCH/nginx-rendered.conf
+sed -e "s#__PORT__#${HTTP_PORT}#g" \
+    -e "s#__SITE_NAME__#${SITE_NAME}#g" \
+    -e "s#__BENCH__#${BENCH}#g" \
+    /opt/nginx-app.conf.template > "$NGINX_CONF"
+
+# Tell supervisord where the rendered nginx config lives.
+export NGINX_RENDERED_CONF="$NGINX_CONF"
+export SITE_NAME
+
+log "handing off to supervisord"
+exec "$@"

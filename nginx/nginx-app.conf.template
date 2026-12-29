@@ -1,0 +1,66 @@
+# Rendered by entrypoint.sh: __PORT__, __SITE_NAME__, __BENCH__
+worker_processes auto;
+error_log /dev/stderr;
+pid /tmp/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /dev/stdout;
+    client_max_body_size 50m;
+    sendfile on;
+    keepalive_timeout 65;
+
+    upstream gunicorn {
+        server 127.0.0.1:8000;
+    }
+    upstream socketio {
+        server 127.0.0.1:9000;
+    }
+
+    server {
+        listen __PORT__ default_server;
+        server_name _;
+
+        # Static app assets served straight from the bench.
+        root __BENCH__/sites;
+
+        location /assets/ {
+            try_files $uri =404;
+            expires 7d;
+            add_header Cache-Control "public";
+        }
+
+        # Site public files (attachments/images uploaded as public).
+        location /files/ {
+            alias __BENCH__/sites/__SITE_NAME__/public/files/;
+            try_files $uri =404;
+            expires 1d;
+        }
+
+        # Realtime websocket traffic.
+        location /socket.io {
+            proxy_pass http://socketio;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        # Everything else goes to gunicorn/Frappe.
+        location / {
+            proxy_pass http://gunicorn;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+            proxy_read_timeout 120s;
+            proxy_redirect off;
+        }
+    }
+}

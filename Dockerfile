@@ -1,0 +1,42 @@
+# Custom ERPNext image for the "inventory.local" site (Railway app service).
+#
+# App matrix pinned to the versions recorded in the site's own database
+# (tabInstalled Application, backup dated 2026-12-27):
+#   frappe   16.52.0   (version-16)
+#   erpnext  16.51.1   (version-16)
+#   hrms     16.51.0   (version-16)
+#   insights 3.15.0    (version-3)
+#   payments 0.0.1      (develop)
+#   qine_hub 0.0.1      (main)
+#
+# frappe + erpnext ship in the base image at the pinned tag; the rest are
+# fetched below. Before building, set QINE_HUB_REPO to your app's git URL.
+
+ARG ERPNEXT_VERSION=v16.51.1
+FROM frappe/erpnext:${ERPNEXT_VERSION}
+
+ARG QINE_HUB_REPO=https://github.com/CHANGE-ME/qine_hub.git
+ARG QINE_HUB_BRANCH=main
+
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+
+RUN bench get-app --resolve-deps --branch version-16 https://github.com/frappe/hrms.git \
+ && bench get-app --resolve-deps --branch version-3  https://github.com/frappe/insights.git \
+ && bench get-app --resolve-deps --branch develop   https://github.com/frappe/payments.git \
+ && bench get-app --resolve-deps --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
+
+# Entrypoint + process configs. supervisord runs nginx, gunicorn (web),
+# socketio (realtime), both queue workers and the scheduler in this one
+# container, because the Railway volume holding sites/ can attach to only
+# one service and every Frappe process must read/write that same folder.
+USER root
+COPY --chown=frappe:frappe entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY supervisord.conf /opt/supervisord.conf
+COPY nginx/nginx-app.conf.template /opt/nginx-app.conf.template
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+USER frappe
+EXPOSE 8080 8000 9000
+ENTRYPOINT ["bash", "/usr/local/bin/entrypoint.sh"]
+CMD ["supervisord", "-n", "-c", "/opt/supervisord.conf"]
