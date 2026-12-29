@@ -26,9 +26,13 @@ WORKDIR /home/frappe/frappe-bench
 # baked into the image ("Incompatible version of erpnext is already installed").
 # --skip-assets keeps `bench build` out of the get-app steps: the asset build
 # is flaky inside Railway's builder and gets its own retry-on-boot path below.
-RUN bench get-app --skip-assets --branch version-16 https://github.com/frappe/hrms.git \
- && bench get-app --skip-assets --branch version-3  https://github.com/frappe/insights.git \
- && bench get-app --skip-assets --branch develop    https://github.com/frappe/payments.git \
+# hrms/insights are pinned to release TAGS matching the site's recorded
+# versions (16.51.0 / 3.15.0): git clone --branch accepts tags. Pinning hrms
+# matters because its version-16 HEAD now requires frappe >= 16.60 while the
+# base image ships 16.52 -- the pinned tag's requirement matches.
+RUN bench get-app --skip-assets --branch v16.51.0 https://github.com/frappe/hrms.git \
+ && bench get-app --skip-assets --branch v3.15.0  https://github.com/frappe/insights.git \
+ && bench get-app --skip-assets --branch develop  https://github.com/frappe/payments.git \
  && bench get-app --skip-assets --branch ${QINE_HUB_BRANCH} ${QINE_HUB_REPO}
 
 # Build assets once here; failure is tolerated because the entrypoint retries

@@ -140,14 +140,23 @@ fi
 bench set-config -g default_site "$SITE_NAME"
 
 # Assets: if the image build could not produce them (Railway builder is
-# memory/time constrained), build them now, once, and mark it done.
+# memory/time constrained), build them now, once, per app, and mark it done.
+# Per-app + tolerant: hrms's "islands" frontend is known to fail in some
+# builders, and one failing app must not leave frappe/erpnext unbuilt.
 if [ ! -d "$SITES/assets" ] || [ ! -f "$SITES/assets/.docker-build-ok" ]; then
-  log "building frontend assets (one-time)"
-  if bench build --production; then
+  log "building frontend assets (one-time, per app)"
+  ok=1
+  for app in $APPS frappe; do
+    if bench build --app "$app"; then
+      :
+    else
+      ok=0
+      log "WARN: asset build failed for $app; retry later with: bench build --app $app"
+    fi
+  done
+  if [ "$ok" = "1" ]; then
+    mkdir -p "$SITES/assets"
     touch "$SITES/assets/.docker-build-ok"
-  else
-    log "WARN: bench build failed on boot; UI assets may be incomplete."
-    log "      retry later in the service shell: bench build --production"
   fi
 fi
 
