@@ -50,7 +50,11 @@ COPY supervisord.conf /opt/supervisord.conf
 COPY nginx/nginx-app.conf.template /opt/nginx-app.conf.template
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-USER frappe
+# Entrypoint must run as root: Railway bind-mounts the sites volume as
+# root-owned, so the frappe user cannot create the site folder. The
+# entrypoint chowns the volume to frappe; supervisord.conf drops back to
+# user=frappe for every process it supervises.
+USER root
 EXPOSE 8080 8000 9000
 ENTRYPOINT ["bash", "/usr/local/bin/entrypoint.sh"]
 CMD ["supervisord", "-n", "-c", "/opt/supervisord.conf"]

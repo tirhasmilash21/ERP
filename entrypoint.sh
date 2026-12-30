@@ -22,6 +22,15 @@ BENCH=/home/frappe/frappe-bench
 SITES=$BENCH/sites
 cd "$BENCH"
 
+# Railway mounts the sites volume as root; the bench runs as user frappe.
+# Running as root here (see Dockerfile): take ownership once, keep bench's
+# home sane, then hand execution to supervisord which drops to user=frappe.
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p "$SITES" "$BENCH/logs" || true
+  chown -R frappe:frappe "$SITES" "$BENCH/logs" || true
+fi
+export HOME=/home/frappe
+
 SITE_NAME="${SITE_NAME:-inventory.local}"
 APPS="${APPS:-erpnext hrms insights payments}"
 
@@ -86,10 +95,10 @@ PY
 wait_for "$DB_HOST" "$DB_PORT" "MariaDB"
 wait_for "$(echo "$REDIS_CACHE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
           "$(echo "$REDIS_CACHE_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*)/?.*#\1#')" "redis-cache" \
-  || true
+  || log "WARN: redis-cache unreachable at $REDIS_CACHE_URL - check the service name or override REDIS_CACHE_URL"
 wait_for "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
           "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*)/?.*#\1#')" "redis-queue" \
-  || true
+  || log "WARN: redis-queue unreachable at $REDIS_QUEUE_URL - check the service name or override REDIS_QUEUE_URL"
 
 mkdir -p "$SITES/$SITE_NAME/private/files" "$SITES/$SITE_NAME/public/files"
 write_common_config
@@ -175,6 +184,13 @@ sed -e "s#__PORT__#${HTTP_PORT}#g" \
     -e "s#__SITE_NAME__#${SITE_NAME}#g" \
     -e "s#__BENCH__#${BENCH}#g" \
     /opt/nginx-app.conf.template > "$NGINX_CONF"
+chmod 644 "$NGINX_CONF"
+
+# Anything bench wrote as root inside the volume must belong to frappe again
+# before supervisord's processes (running as frappe) read and write it.
+if [ "$(id -u)" = "0" ]; then
+  chown -R frappe:frappe "$SITES" "$BENCH/logs" "$NGINX_CONF" || true
+fi
 
 # Tell supervisord where the rendered nginx config lives.
 export NGINX_RENDERED_CONF="$NGINX_CONF"
