@@ -25,11 +25,28 @@ cd "$BENCH"
 # Railway mounts the sites volume as root; the bench runs as user frappe.
 # Running as root here (see Dockerfile): take ownership once, keep bench's
 # home sane, then hand execution to supervisord which drops to user=frappe.
+# chown uses NUMERIC uid/gid: the image carries the frappe user but not
+# necessarily a group entry named "frappe" ("chown: invalid group").
 if [ "$(id -u)" = "0" ]; then
+  FRAPPE_UID=$(id -u frappe)
+  FRAPPE_GID=$(id -g frappe)
+  chown_frapped() { chown -R "$FRAPPE_UID:$FRAPPE_GID" "$@"; }
   mkdir -p "$SITES" "$BENCH/logs" || true
-  chown -R frappe:frappe "$SITES" "$BENCH/logs" || true
+  chown_frapped "$SITES" "$BENCH/logs" || true
+else
+  chown_frapped() { :; }
 fi
 export HOME=/home/frappe
+
+# All bench invocations run as the frappe user (root runs would leave
+# root-owned files in the sites volume and bench warns about root).
+bench() {
+  if [ "$(id -u)" = "0" ]; then
+    su -p -s /bin/bash frappe -c "cd $BENCH && HOME=/home/frappe bench $*"
+  else
+    command bench "$@"
+  fi
+}
 
 SITE_NAME="${SITE_NAME:-inventory.local}"
 APPS="${APPS:-erpnext hrms insights payments}"
@@ -102,6 +119,7 @@ wait_for "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
 
 mkdir -p "$SITES/$SITE_NAME/private/files" "$SITES/$SITE_NAME/public/files"
 write_common_config
+chown_frapped "$SITES/common_site_config.json" "$SITES/$SITE_NAME" || true
 
 # --------------------------------------------------------------------- the site
 if [ ! -f "$SITES/$SITE_NAME/site_config.json" ]; then
@@ -188,9 +206,7 @@ chmod 644 "$NGINX_CONF"
 
 # Anything bench wrote as root inside the volume must belong to frappe again
 # before supervisord's processes (running as frappe) read and write it.
-if [ "$(id -u)" = "0" ]; then
-  chown -R frappe:frappe "$SITES" "$BENCH/logs" "$NGINX_CONF" || true
-fi
+chown_frapped "$SITES" "$BENCH/logs" "$NGINX_CONF" || true
 
 # Tell supervisord where the rendered nginx config lives.
 export NGINX_RENDERED_CONF="$NGINX_CONF"
