@@ -22,6 +22,10 @@ BENCH=/home/frappe/frappe-bench
 SITES=$BENCH/sites
 cd "$BENCH"
 
+# The volume hides the image's sites/ folder, so rebuild apps.txt on each boot.
+mkdir -p "$SITES"
+(echo frappe; ls -1 "$BENCH/apps" | grep -vx frappe) > "$SITES/apps.txt"
+
 # Railway mounts the sites volume as root; the bench runs as user frappe.
 # Running as root here (see Dockerfile): take ownership once, keep bench's
 # home sane, then hand execution to supervisord which drops to user=frappe.
@@ -36,6 +40,7 @@ if [ "$(id -u)" = "0" ]; then
 else
   chown_frapped() { :; }
 fi
+chown_frapped "$SITES/apps.txt" || true
 export HOME=/home/frappe
 
 # All bench invocations run as the frappe user (root runs would leave
@@ -82,6 +87,12 @@ sys.exit(1)
 PY
 }
 
+wait_for_redis() { # url label  (never prints the password)
+  local host port
+  read -r host port < <(python3 -c 'import sys; from urllib.parse import urlparse; u = urlparse(sys.argv[1]); print(u.hostname, u.port or 6379)' "$1")
+  wait_for "$host" "$port" "$2" || log "WARN: $2 unreachable at $host:$port"
+}
+
 write_common_config() {
   python3 - "$SITES/common_site_config.json" "$DB_HOST" "$DB_PORT" \
       "$REDIS_CACHE_URL" "$REDIS_QUEUE_URL" "$SITE_NAME" <<'PY'
@@ -110,19 +121,20 @@ PY
 
 # ---------------------------------------------------------------- infrastructure
 wait_for "$DB_HOST" "$DB_PORT" "MariaDB"
-wait_for "$(echo "$REDIS_CACHE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
-          "$(echo "$REDIS_CACHE_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*)/?.*#\1#')" "redis-cache" \
-  || log "WARN: redis-cache unreachable at $REDIS_CACHE_URL - check the service name or override REDIS_CACHE_URL"
-wait_for "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://([^:/]+).*#\1#')" \
-          "$(echo "$REDIS_QUEUE_URL" | sed -E 's#^[a-z]+://[^:/]+:?([0-9]*)/?.*#\1#')" "redis-queue" \
-  || log "WARN: redis-queue unreachable at $REDIS_QUEUE_URL - check the service name or override REDIS_QUEUE_URL"
+wait_for_redis "$REDIS_CACHE_URL" "redis-cache"
+wait_for_redis "$REDIS_QUEUE_URL" "redis-queue"
 
-mkdir -p "$SITES/$SITE_NAME/private/files" "$SITES/$SITE_NAME/public/files"
+# Do NOT create the site folder here: bench new-site treats it as an existing site.
 write_common_config
-chown_frapped "$SITES/common_site_config.json" "$SITES/$SITE_NAME" || true
+chown_frapped "$SITES/common_site_config.json" || true
 
 # --------------------------------------------------------------------- the site
 if [ ! -f "$SITES/$SITE_NAME/site_config.json" ]; then
+  # Remove the empty folders left by earlier boots (deletes empty dirs only).
+  if [ -d "$SITES/$SITE_NAME" ]; then
+    find "$SITES/$SITE_NAME" -type d -empty -delete
+  fi
+
   INSTALL_ARGS=""
   for app in $APPS; do
     INSTALL_ARGS="$INSTALL_ARGS --install-app $app"
