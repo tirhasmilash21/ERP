@@ -40,6 +40,7 @@ if [ "$(id -u)" = "0" ]; then
 else
   chown_frapped() { :; }
 fi
+chown_frapped "$SITES/apps.txt" || true
 export HOME=/home/frappe
 
 # MariaDB on Railway's private network has no TLS; stop the client requiring it.
@@ -183,6 +184,7 @@ if [ ! -f "$SITES/$SITE_NAME/site_config.json" ]; then
       --admin-password "${ADMIN_PASSWORD:-admin}" \
       --no-mariadb-socket $FORCE_ARG $INSTALL_ARGS
   fi
+
   if [ -n "$FORCE_ARG" ]; then
     touch "$REBUILT_MARK"
   fi
