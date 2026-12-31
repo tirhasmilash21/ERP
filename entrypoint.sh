@@ -40,8 +40,13 @@ if [ "$(id -u)" = "0" ]; then
 else
   chown_frapped() { :; }
 fi
-chown_frapped "$SITES/apps.txt" || true
 export HOME=/home/frappe
+
+# MariaDB on Railway's private network has no TLS; stop the client requiring it.
+if [ "$(id -u)" = "0" ]; then
+  printf '[client]\nskip-ssl\n' > /etc/my.cnf
+  chmod 644 /etc/my.cnf
+fi
 
 # All bench invocations run as the frappe user (root runs would leave
 # root-owned files in the sites volume and bench warns about root).
@@ -129,6 +134,17 @@ write_common_config
 chown_frapped "$SITES/common_site_config.json" || true
 
 # --------------------------------------------------------------------- the site
+# One-time rebuild of a half-created site (RECREATE_SITE=1). The old folder is
+# kept under a new name; the site's database is overwritten.
+FORCE_ARG=""
+REBUILT_MARK="$SITES/.site-rebuilt"
+if [ "${RECREATE_SITE:-0}" = "1" ] && [ ! -f "$REBUILT_MARK" ]; then
+  if [ -d "$SITES/$SITE_NAME" ]; then
+    mv "$SITES/$SITE_NAME" "$SITES/$SITE_NAME.failed-$(date +%s)"
+  fi
+  FORCE_ARG="--force"
+fi
+
 if [ ! -f "$SITES/$SITE_NAME/site_config.json" ]; then
   # Remove the empty folders left by earlier boots (deletes empty dirs only).
   if [ -d "$SITES/$SITE_NAME" ]; then
@@ -165,7 +181,10 @@ if [ ! -f "$SITES/$SITE_NAME/site_config.json" ]; then
     bench new-site "$SITE_NAME" \
       --db-root-password "$DB_ROOT_PASSWORD" \
       --admin-password "${ADMIN_PASSWORD:-admin}" \
-      --no-mariadb-socket $INSTALL_ARGS
+      --no-mariadb-socket $FORCE_ARG $INSTALL_ARGS
+  fi
+  if [ -n "$FORCE_ARG" ]; then
+    touch "$REBUILT_MARK"
   fi
 
   if [ -n "${ENCRYPTION_KEY:-}" ]; then
