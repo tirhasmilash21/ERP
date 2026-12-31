@@ -32,9 +32,14 @@ WORKDIR /home/frappe/frappe-bench
 # versions (16.51.0 / 3.15.0): git clone --branch accepts tags. Pinning hrms
 # matters because its version-16 HEAD now requires frappe >= 16.60 while the
 # base image ships 16.52 -- the pinned tag's requirement matches.
+# payments: try the tag matching the site's recorded 0.0.1 first, then a
+# version-16 branch, and only fall back to develop (its HEAD now targets
+# frappe >= 17 and only warns on a 16.x image).
 RUN bench get-app --skip-assets --branch v16.51.0 https://github.com/frappe/hrms.git \
  && bench get-app --skip-assets --branch v3.15.0  https://github.com/frappe/insights.git \
- && bench get-app --skip-assets --branch develop  https://github.com/frappe/payments.git
+ && (bench get-app --skip-assets --branch v0.0.1     https://github.com/frappe/payments.git \
+  || bench get-app --skip-assets --branch version-16 https://github.com/frappe/payments.git \
+  || bench get-app --skip-assets --branch develop    https://github.com/frappe/payments.git)
 
 # Build assets once here; failure is tolerated because the entrypoint retries
 # on first boot when sites/assets is missing (see entrypoint.sh).
