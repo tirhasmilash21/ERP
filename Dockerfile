@@ -50,6 +50,7 @@ RUN bench build --production || echo "WARN: bench build failed at image build; e
 # container, because the Railway volume holding sites/ can attach to only
 # one service and every Frappe process must read/write that same folder.
 USER root
+RUN apt-get update && apt-get install -y --no-install-recommends supervisor && rm -rf /var/lib/apt/lists/*
 COPY --chown=frappe:frappe entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY supervisord.conf /opt/supervisord.conf
 COPY nginx/nginx-app.conf.template /opt/nginx-app.conf.template
