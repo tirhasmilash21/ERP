@@ -40,6 +40,7 @@ if [ "$(id -u)" = "0" ]; then
 else
   chown_frapped() { :; }
 fi
+chown_frapped "$SITES/apps.txt" || true
 export HOME=/home/frappe
 
 # MariaDB on Railway's private network has no TLS; stop the client requiring it.
