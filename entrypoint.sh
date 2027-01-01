@@ -6,7 +6,7 @@
 # 1. Fresh site: no BACKUP_* variables set
 #    -> creates <SITE_NAME>, installs every app in APPS, sets admin password.
 #
-# 2. Migration: BACKUP_DB_URL (+ optional BACKUP_PRIVATE_FILES_URL /
+# 2. Migration: BACKUP_DB_URL (+ optional BACKUP_PUBLIC_FILES_URL /
 #    BACKUP_PRIVATE_FILES_URL) set to reachable URLs of the files produced by
 #    `bench --site inventory.local backup --with-files` on your machine.
 #    -> creates a placeholder site, then force-restores your dump and file
@@ -40,7 +40,6 @@ if [ "$(id -u)" = "0" ]; then
 else
   chown_frapped() { :; }
 fi
-chown_frapped "$SITES/apps.txt" || true
 export HOME=/home/frappe
 
 # MariaDB on Railway's private network has no TLS; stop the client requiring it.
@@ -126,8 +125,7 @@ PY
 }
 
 # ---------------------------------------------------------------- infrastructure
-log "script version 3"
-
+log "script version 4"
 wait_for "$DB_HOST" "$DB_PORT" "MariaDB"
 wait_for_redis "$REDIS_CACHE_URL" "redis-cache"
 wait_for_redis "$REDIS_QUEUE_URL" "redis-queue"
@@ -142,33 +140,10 @@ chown_frapped "$SITES/common_site_config.json" || true
 # The old folder is kept under a new name.
 FORCE_ARG=""
 CONF="$SITES/$SITE_NAME/site_config.json"
-
-query_core_table_count() { # db_name -> prints count, exit status matters
-  local db_name="$1"
-  if command -v mariadb >/dev/null 2>&1; then
-    MYSQL_PWD="$DB_ROOT_PASSWORD" mariadb -h "$DB_HOST" -P "$DB_PORT" -u "$DB_ROOT_USER" -N -B \
-      -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$db_name' AND table_name='tabDefaultValue'"
-  elif [ -x "$BENCH/env/bin/python" ]; then
-    "$BENCH/env/bin/python" - "$DB_HOST" "$DB_PORT" "$DB_ROOT_USER" "$DB_ROOT_PASSWORD" "$db_name" <<'PYQ'
-import sys
-import pymysql
-host, port, user, password, db = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
-conn = pymysql.connect(host=host, port=port, user=user, password=password,
-                       connect_timeout=10, ssl=None)
-with conn.cursor() as cur:
-    cur.execute("SELECT COUNT(*) FROM information_schema.tables "
-                "WHERE table_schema=%s AND table_name='tabDefaultValue'", (db,))
-    print(cur.fetchone()[0])
-conn.close()
-PYQ
-  else
-    return 1
-  fi
-}
-
 if [ -f "$CONF" ]; then
   DB_NAME=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["db_name"])' "$CONF")
-  if TABLES=$(query_core_table_count "$DB_NAME"); then
+  if TABLES=$(MYSQL_PWD="$DB_ROOT_PASSWORD" mariadb -h "$DB_HOST" -P "$DB_PORT" -u "$DB_ROOT_USER" -N -B \
+      -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name='tabDefaultValue'"); then
     log "site database check: core table count = $TABLES"
     if [ "$TABLES" = "0" ]; then
       log "half-created site found: rebuilding it"
@@ -233,7 +208,7 @@ bench set-config -g default_site "$SITE_NAME"
 # memory/time constrained), build them now, once, per app, and mark it done.
 # Per-app + tolerant: hrms's "islands" frontend is known to fail in some
 # builders, and one failing app must not leave frappe/erpnext unbuilt.
-if [ ! -d "$SITES/assets" ] || [ ! -f "$SITES/assets/.docker-build-ok" ]; then
+if [ ! -d "$SITES/assets" ] || [ ! -f "$BENCH/.assets-built" ]; then
   log "building frontend assets (one-time, per app)"
   ok=1
   for app in $APPS frappe; do
@@ -246,9 +221,11 @@ if [ ! -d "$SITES/assets" ] || [ ! -f "$SITES/assets/.docker-build-ok" ]; then
   done
   if [ "$ok" = "1" ]; then
     mkdir -p "$SITES/assets"
-    touch "$SITES/assets/.docker-build-ok"
+    touch "$BENCH/.assets-built"
   fi
 fi
+
+bench --site "$SITE_NAME" clear-cache || log "WARN: clear-cache failed"
 
 if [ "$MIGRATE_ON_BOOT" = "1" ]; then
   log "running bench migrate"
